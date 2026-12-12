@@ -15,10 +15,24 @@ pub struct PageCryptConfig {
     pub password: String,
     #[serde(default = "default_rounds")]
     pub rounds: u32,
+    #[serde(default = "default_true")]
+    pub remember_me: bool,
+    #[serde(default = "default_remember_days")]
+    pub remember_days: u32,
+    #[serde(default = "default_true")]
+    pub forget_control: bool,
 }
 
 fn default_rounds() -> u32 {
     600_000
+}
+
+fn default_remember_days() -> u32 {
+    7
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn main() -> Result<()> {
@@ -42,6 +56,9 @@ fn main() -> Result<()> {
     let pagecrypt = PageCrypt::builder()
         .password(cfg.password)
         .rounds(cfg.rounds)
+        .remember_me(cfg.remember_me)
+        .remember_days(cfg.remember_days)
+        .forget_control(cfg.forget_control)
         .build()?;
 
     // Render HTML with default template

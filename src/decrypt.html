@@ -24,12 +24,16 @@
                     <input type="password" id="pwd" name="pwd" aria-label="Password" placeholder="Password" autofocus />
                     <input type="submit" id="submit" value="Submit" />
                 </fieldset>
+                <label id="remember-label">
+                    <input type="checkbox" id="remember" name="remember" />
+                    Remember me on this device for {{ remember_days }} days
+                </label>
             </form>
 
         </article>
     </dialog>
 
-    <pre id="payload" data-r="{{ rounds }}" style="display: none;">data:;base64,{{ encrypted }}</pre>
+    <pre id="payload" data-r="{{ rounds }}" data-forget="{{ forget_control }}" data-remember-me="{{ remember_me }}" data-remember-days="{{ remember_days }}" style="display: none;">data:;base64,{{ encrypted }}</pre>
 
     <script type="module">
         {{ storage-utils }}
@@ -41,6 +45,13 @@
         const payload = document.getElementById('payload')
         const pwd = document.getElementById('pwd')
         const submit = document.getElementById('submit')
+        const remember = document.getElementById('remember')
+        const rememberLabel = document.getElementById('remember-label')
+        const forgetControlEnabled = payload.dataset.forget !== 'false'
+        const rememberMeEnabled = payload.dataset.rememberMe !== 'false'
+        const rememberDays = parseInt(payload.dataset.rememberDays, 10) || 7
+        const rememberMs = rememberDays * 24 * 60 * 60 * 1000
+        if (!rememberMeEnabled) rememberLabel.remove()
 
         function showDialog() {
             if (!dialog.open) dialog.show()
@@ -110,16 +121,56 @@
             return new TextDecoder().decode(decrypted)
         }
 
-        function finish(decrypted, timeout) {
+        const FORGET_STYLE = `
+#pagecrypt-forget {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 1000;
+    padding: 0.3rem 0.6rem;
+    font-size: 0.75rem;
+    color: var(--fg, #333);
+    background: var(--bg, #fff);
+    border: 1px solid var(--table-border-color, #ccc);
+    border-radius: 4px;
+    opacity: 0.5;
+    cursor: pointer;
+}
+#pagecrypt-forget:hover, #pagecrypt-forget:focus-visible { opacity: 1; }
+@media print { #pagecrypt-forget { display: none; } }
+`
+
+        function addForgetControl(salt) {
+            if (!forgetControlEnabled) return
+            // toc.html is rendered inside a sidebar iframe; skip it there.
+            if (window.self !== window.top) return
+            if (!document.body || document.getElementById('pagecrypt-forget')) return
+
+            const style = document.createElement('style')
+            style.textContent = FORGET_STYLE
+            ;(document.head || document.documentElement).appendChild(style)
+
+            const button = document.createElement('button')
+            button.id = 'pagecrypt-forget'
+            button.type = 'button'
+            button.title = 'Remove the saved password for this book from this device'
+            button.textContent = '🔓 Forget saved password'
+            button.addEventListener('click', function () {
+                clearKey(salt)
+                location.reload()
+            })
+            document.body.appendChild(button)
+        }
+
+        function finish(decrypted, timeout, salt, remembered) {
             msg.innerText = '✅ Decrypted.'
             msg.ariaBusy = 'false'
             setTimeout(function () {
                 // Replace the encrypted page with the decrypted document.
-                // sessionStorage survives this, so the key does not need to
-                // be re-injected.
                 document.open()
                 document.write(decrypted)
                 document.close()
+                if (remembered) addForgetControl(salt)
             }, timeout || 0)
         }
 
@@ -170,10 +221,11 @@
                 // The page is still usable; only the key cannot be remembered.
                 console.warn('Unable to export key', e)
             }
-            if (keyData) saveKey(keyData)
+            const rememberKey = rememberMeEnabled && remember.checked
+            const remembered = !!keyData && saveKey(salt, keyData, rememberKey, rememberMs)
 
             console.log('Decrypted with given password')
-            finish(decoded, 500)
+            finish(decoded, 500, salt, remembered)
         }
 
         async function autoDecrypt() {
@@ -192,13 +244,6 @@
                 history.replaceState(null, '', parts[0])
             }
 
-            // Attempt to decrypt with the remembered key.
-            const keyData = loadKey()
-            if (!keyData) {
-                showDialog()
-                return
-            }
-
             let payloadBundle
             try {
                 payloadBundle = await fetchPayload()
@@ -208,18 +253,24 @@
                 showDialog()
                 return
             }
-            const { nonce, cipherText } = payloadBundle
+            const { salt, nonce, cipherText } = payloadBundle
+
+            const saved = loadKey(salt, rememberMeEnabled)
+            if (!saved) {
+                showDialog()
+                return
+            }
 
             try {
-                const derivedKey = await subtle.importKey('jwk', keyData, 'AES-GCM', true, ['decrypt'])
+                const derivedKey = await subtle.importKey('jwk', saved.key, 'AES-GCM', true, ['decrypt'])
                 const decoded = await decryptWithKey(derivedKey, nonce, cipherText)
                 console.log('Decrypted with saved password')
-                finish(decoded, 0)
+                finish(decoded, 0, salt, saved.remembered)
             } catch (e) {
                 // The remembered key is stale, invalid, or does not match this
                 // payload. Forget it and fall back to the password form.
                 console.error('Failed to decrypt with saved password', e)
-                clearKey()
+                clearKey(salt)
                 msg.innerText = '🗝️ This page is password protected.'
                 submit.disabled = false
                 showDialog()
